@@ -1,0 +1,12 @@
+# Fallback for environments without uv. Prefer pyproject.toml + uv when available.
+pandas>=2.1
+numpy>=1.26
+scikit-learn>=1.4
+pyarrow>=15.0
+matplotlib>=3.8
+seaborn>=0.13
+jupyterlab>=4.0
+ipykernel>=6.29
+ccxt>=4.2
+requests>=2.31
+mlfinlab>=1.6.0
