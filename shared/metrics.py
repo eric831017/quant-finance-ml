@@ -18,7 +18,10 @@ PERIODS_PER_YEAR = 24 * 365  # 8760
 
 
 def equity_curve(returns: pd.Series) -> pd.Series:
-    """Cumulative equity from per-period simple returns, starting at 1.0."""
+    """Cumulative equity from per-period simple returns, starting at 1.0.
+
+    NaN returns are treated as 0 (a flat period).
+    """
     return (1.0 + returns.fillna(0.0)).cumprod()
 
 
@@ -39,6 +42,13 @@ def max_drawdown(equity: pd.Series) -> float:
 
 def summary(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR) -> dict:
     """One-shot dict of the headline numbers, for printing under a chart."""
+    if returns.dropna().empty:
+        return {
+            "total_return": float("nan"),
+            "sharpe": float("nan"),
+            "max_drawdown": float("nan"),
+            "n_periods": 0,
+        }
     eq = equity_curve(returns)
     return {
         "total_return": float(eq.iloc[-1] - 1.0),
