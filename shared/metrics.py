@@ -44,20 +44,22 @@ def max_drawdown(equity: pd.Series) -> float:
 
 def sortino(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR,
             mar: float = 0.0) -> float:
-    """Annualized Sortino ratio: excess mean / down-side stdev.
+    """Annualized Sortino ratio: excess mean / target downside deviation.
 
-    Only deviations BELOW the minimum acceptable return (MAR, per period) count
-    toward the denominator, so up-side volatility doesn't penalize the score.
+    Downside deviation = RMS of clamped excess returns `min(r - MAR_per, 0)`
+    across ALL periods (Sortino & Price 1994). Above-MAR periods contribute 0
+    to the denominator; below-MAR periods contribute their squared shortfall.
     """
     r = returns.dropna()
     if len(r) < 2:
         return float("nan")
     mar_per = mar / periods_per_year
     excess = r - mar_per
-    downside = excess[excess < 0]
-    if len(downside) < 1 or downside.std(ddof=1) == 0:
+    target_downside = np.minimum(excess.values, 0.0)
+    dd = float(np.sqrt((target_downside ** 2).mean()))
+    if dd == 0:
         return float("nan")
-    return float(excess.mean() / downside.std(ddof=1) * np.sqrt(periods_per_year))
+    return float(excess.mean() / dd * np.sqrt(periods_per_year))
 
 
 def calmar(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR) -> float:
@@ -94,7 +96,10 @@ def mar_ratio(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR,
 
 
 def ulcer_index(equity: pd.Series) -> float:
-    """RMS of percent drawdowns. Penalises persistent drawdown, not just the deepest."""
+    """RMS of percent drawdowns. Penalises persistent drawdown, not just the deepest.
+
+    Pass an equity curve (output of `equity_curve()`), not raw returns.
+    """
     if len(equity) < 2:
         return float("nan")
     running_max = equity.cummax()
@@ -117,7 +122,7 @@ def profit_factor(returns: pd.Series) -> float:
 def summary(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR) -> dict:
     """One-shot dict of the headline numbers, for printing under a chart.
 
-    Includes the four risk-adjusted ratios added in topic 05.
+    Includes the five new metrics added in Phase 2.
     """
     r = returns.dropna() if isinstance(returns, pd.Series) else pd.Series(returns).dropna()
     if r.empty:
