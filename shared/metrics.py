@@ -1,8 +1,10 @@
 """Minimal, asset-neutral performance ruler for Phase 2.
 
 Just enough to compare two return streams (e.g. fixed vs confidence-sized bets):
-equity curve, annualized Sharpe, max drawdown. The full performance-evaluation
-toolkit (Deflated Sharpe, PBO, CPCV) is deliberately left to topic 05.
+equity curve, annualized Sharpe, max drawdown, plus four risk-adjusted ratios
+and a turnover/payoff diagnostic. The full performance-evaluation toolkit
+(Deflated Sharpe, PBO, CPCV) lives in the topic-05 notebook itself per the
+"topic algorithms stay in the notebook" rule.
 
 Asset-neutral: input is a pandas Series of per-period simple returns. No
 crypto-specific assumptions except the default annualization factor, which the
@@ -40,19 +42,105 @@ def max_drawdown(equity: pd.Series) -> float:
     return float(drawdown.min())
 
 
+def sortino(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR,
+            mar: float = 0.0) -> float:
+    """Annualized Sortino ratio: excess mean / down-side stdev.
+
+    Only deviations BELOW the minimum acceptable return (MAR, per period) count
+    toward the denominator, so up-side volatility doesn't penalize the score.
+    """
+    r = returns.dropna()
+    if len(r) < 2:
+        return float("nan")
+    mar_per = mar / periods_per_year
+    excess = r - mar_per
+    downside = excess[excess < 0]
+    if len(downside) < 1 or downside.std(ddof=1) == 0:
+        return float("nan")
+    return float(excess.mean() / downside.std(ddof=1) * np.sqrt(periods_per_year))
+
+
+def calmar(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR) -> float:
+    """Annualized return divided by |max drawdown|. NaN if no drawdown."""
+    r = returns.dropna()
+    if len(r) < 2:
+        return float("nan")
+    eq = equity_curve(r)
+    years = len(r) / periods_per_year
+    if years <= 0 or eq.iloc[-1] <= 0:
+        return float("nan")
+    cagr = eq.iloc[-1] ** (1.0 / years) - 1.0
+    mdd = abs(max_drawdown(eq))
+    if mdd == 0:
+        return float("nan")
+    return float(cagr / mdd)
+
+
+def mar_ratio(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR,
+              mar: float = 0.0) -> float:
+    """(CAGR - MAR) / |max drawdown|. Like calmar but allows a non-zero hurdle."""
+    r = returns.dropna()
+    if len(r) < 2:
+        return float("nan")
+    eq = equity_curve(r)
+    years = len(r) / periods_per_year
+    if years <= 0 or eq.iloc[-1] <= 0:
+        return float("nan")
+    cagr = eq.iloc[-1] ** (1.0 / years) - 1.0
+    mdd = abs(max_drawdown(eq))
+    if mdd == 0:
+        return float("nan")
+    return float((cagr - mar) / mdd)
+
+
+def ulcer_index(equity: pd.Series) -> float:
+    """RMS of percent drawdowns. Penalises persistent drawdown, not just the deepest."""
+    if len(equity) < 2:
+        return float("nan")
+    running_max = equity.cummax()
+    drawdown_pct = (equity / running_max - 1.0) * 100.0  # percent, <= 0
+    return float(np.sqrt((drawdown_pct ** 2).mean()))
+
+
+def profit_factor(returns: pd.Series) -> float:
+    """Gross wins / gross losses. NaN if no losing periods (denominator 0)."""
+    r = returns.dropna()
+    if len(r) < 1:
+        return float("nan")
+    gains = float(r[r > 0].sum())
+    losses = float(-r[r < 0].sum())  # positive number
+    if losses == 0:
+        return float("nan")
+    return gains / losses
+
+
 def summary(returns: pd.Series, periods_per_year: int = PERIODS_PER_YEAR) -> dict:
-    """One-shot dict of the headline numbers, for printing under a chart."""
-    if returns.dropna().empty:
+    """One-shot dict of the headline numbers, for printing under a chart.
+
+    Includes the four risk-adjusted ratios added in topic 05.
+    """
+    r = returns.dropna() if isinstance(returns, pd.Series) else pd.Series(returns).dropna()
+    if r.empty:
         return {
-            "total_return": float("nan"),
-            "sharpe": float("nan"),
-            "max_drawdown": float("nan"),
-            "n_periods": 0,
+            "total_return":  float("nan"),
+            "sharpe":        float("nan"),
+            "sortino":       float("nan"),
+            "calmar":        float("nan"),
+            "mar_ratio":     float("nan"),
+            "ulcer_index":   float("nan"),
+            "profit_factor": float("nan"),
+            "max_drawdown":  float("nan"),
+            "n_periods":     0,
         }
-    eq = equity_curve(returns)
+    eq = equity_curve(r)
     return {
-        "total_return": float(eq.iloc[-1] - 1.0),
-        "sharpe": sharpe(returns, periods_per_year),
-        "max_drawdown": max_drawdown(eq),
-        "n_periods": int(returns.notna().sum()),
+        "total_return":  float(eq.iloc[-1] - 1.0),
+        "sharpe":        sharpe(r, periods_per_year),
+        "sortino":       sortino(r, periods_per_year),
+        "calmar":        calmar(r, periods_per_year),
+        "mar_ratio":     mar_ratio(r, periods_per_year),
+        "ulcer_index":   ulcer_index(eq),
+        "profit_factor": profit_factor(r),
+        "max_drawdown":  max_drawdown(eq),
+        "n_periods":     int(r.shape[0]),
     }
