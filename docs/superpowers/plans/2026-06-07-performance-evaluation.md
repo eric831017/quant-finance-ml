@@ -28,7 +28,8 @@
   - Cell 5 (code): direction 2 — block bootstrap Sharpe CI
   - Cell 6 (code): direction 4 — CPCV Sharpe distribution (returns-layer)
   - Cell 7 (code): direction 5 — DSR + PBO
-  - Cell 8 (code): summary + `log_change()`
+  - Cell 8 (code): summary 數字（key_numbers 印出）
+  - Cell 9 (code): `log_change()` —— 獨立一格，使用者調參後**獨立執行**這一格做紀錄
 
 All topic algorithms (bootstrap, CPCV, DSR, PBO) live inside the notebook per project constraint #1. Only the asset-neutral rulers go to `shared/metrics.py`.
 
@@ -939,10 +940,10 @@ cd /Users/cy/bitcoin_quant/quant-finance-ml && git add notebooks/05-performance-
 
 ---
 
-## Task 8: Cells 7 + 8 — DSR + PBO + summary, then full-run verify
+## Task 8: Cells 7 + 8 + 9 — DSR + PBO + summary + log_change, then full-run verify
 
 **Files:**
-- Modify: `notebooks/05-performance-evaluation/example_performance_evaluation.ipynb` (append two code cells)
+- Modify: `notebooks/05-performance-evaluation/example_performance_evaluation.ipynb` (append three code cells)
 - Modify: `notebooks/05-performance-evaluation/NOTES.md` (revert the demo log entry appended by full run)
 
 - [ ] **Step 1: Insert Cell 7 (code, DSR + PBO) via NotebookEdit**
@@ -1059,13 +1060,14 @@ ax.legend(); ax.grid(alpha=.3)
 plt.tight_layout(); plt.show()
 ```
 
-- [ ] **Step 2: Insert Cell 8 (code, summary + log_change) via NotebookEdit**
+- [ ] **Step 2: Insert Cell 8 (code, 實驗總結數字) via NotebookEdit**
+
+純粹收集 + 印出關鍵數字。不含 `log_change`（讓使用者可以重跑這格更新數字、不會被誤打進實驗紀錄）。
 
 ```python
 # ============================================================
-# Cell 8 — 實驗總結 + log_change（調參後在這裡記錄）
+# Cell 8 — 實驗總結（關鍵數字；log_change 在 Cell 9 獨立執行）
 # ============================================================
-# 把本次跑出的關鍵數字收集起來，方便寫進 observed。
 key_numbers = {
     "best_net_step":   best_net,
     "best_gross_step": best_gross,
@@ -1079,8 +1081,18 @@ key_numbers = {
 }
 for k, v in key_numbers.items():
     print(f"  {k:18s} {v}")
+```
 
-# 調參後修改下面三個欄位再執行這個 cell（what / why 必填）。
+- [ ] **Step 2b: Insert Cell 9 (code, log_change 獨立格) via NotebookEdit**
+
+**獨立一格，使用者調參後單獨執行這格做紀錄**。Cell 8 的 `key_numbers` 已存進 kernel，這格直接引用。
+
+```python
+# ============================================================
+# Cell 9 — log_change（獨立格；調參後單獨執行這格做紀錄）
+#   填好 why 之後，只跑這一格 → 寫進 NOTES.md 的實驗記錄。
+#   不會帶動上游任何 cell 重算。
+# ============================================================
 log_change(
     what=(
         f"FEE_BPS={FEE_BPS}, N_BOOT={N_BOOT}, BLOCK_LEN={BLOCK_LEN}, "
@@ -1088,9 +1100,10 @@ log_change(
     ),
     why="（在這裡寫：你這次調這些參數想驗證什麼假設）",
     observed=(
-        f"best net STEP={best_net} vs gross STEP={best_gross}; "
+        f"best net STEP={key_numbers['best_net_step']} vs gross STEP={key_numbers['best_gross_step']}; "
         f"fixed CI={key_numbers['fixed_ci']} vs conf CI={key_numbers['conf_ci']}; "
-        f"DSR p={dsr_p:.3f} on best={best_name}; PBO={pbo:.3f}。（補上你的解讀）"
+        f"DSR p={key_numbers['DSR_p']} on best={key_numbers['DSR_best']}; "
+        f"PBO={key_numbers['PBO']}。（補上你的解讀）"
     ),
 )
 ```
@@ -1101,7 +1114,7 @@ Run:
 ```bash
 cd /Users/cy/bitcoin_quant/quant-finance-ml/notebooks/05-performance-evaluation && ../../.venv/bin/jupyter nbconvert --to notebook --execute --inplace example_performance_evaluation.ipynb --ExecutePreprocessor.timeout=1800
 ```
-Expected: exit 0; Cell 7 prints DSR p-value (a float in [0,1]), sr_star/sr_obs, and PBO (a float in [0,1]) + logits histogram; Cell 8 prints `key_numbers` dict and a fresh `log_change` entry.
+Expected: exit 0; Cell 7 prints DSR p-value (a float in [0,1]), sr_star/sr_obs, and PBO (a float in [0,1]) + logits histogram; Cell 8 prints the 9-row `key_numbers` table; Cell 9 emits a fresh `log_change` entry block.
 
 Then check NOTES.md got the demo `### <timestamp>` block appended:
 ```bash
@@ -1120,7 +1133,7 @@ Expected: only the demo block is removed; everything above the final `---` separ
 - [ ] **Step 5: Commit**
 
 ```bash
-cd /Users/cy/bitcoin_quant/quant-finance-ml && git add notebooks/05-performance-evaluation/example_performance_evaluation.ipynb notebooks/05-performance-evaluation/NOTES.md && git commit -m "feat: add 05 DSR + PBO cells and summary + log_change bottom cell"
+cd /Users/cy/bitcoin_quant/quant-finance-ml && git add notebooks/05-performance-evaluation/example_performance_evaluation.ipynb notebooks/05-performance-evaluation/NOTES.md && git commit -m "feat: add 05 DSR + PBO, summary, and standalone log_change cells"
 ```
 
 ---
@@ -1133,7 +1146,7 @@ Run:
 ```bash
 cd /Users/cy/bitcoin_quant/quant-finance-ml/notebooks/05-performance-evaluation && ../../.venv/bin/jupyter nbconvert --to notebook --execute --inplace example_performance_evaluation.ipynb --ExecutePreprocessor.timeout=1800 && echo "FULL RUN OK"
 ```
-Expected: `FULL RUN OK`, all 8 code cells produce charts/output, no traceback. Total runtime ~2-4 minutes depending on data range.
+Expected: `FULL RUN OK`, all 9 code cells produce charts/output, no traceback. Total runtime ~2-4 minutes depending on data range.
 
 - [ ] **Graduation-checklist reachability check (manual read)**
 
