@@ -185,3 +185,62 @@ def load_funding_rate(
     df = df.drop_duplicates(subset="timestamp").sort_values("timestamp").set_index("timestamp")
     df.to_parquet(cache)
     return _slice(df, since, until)
+
+
+def load_open_interest(
+    symbol: str = "BTC/USDT:USDT",
+    timeframe: str = "1h",
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    exchange: str = "binance",
+    *,
+    refresh: bool = False,
+    limit_per_call: int = 500,
+) -> pd.DataFrame:
+    """Fetch and cache historical aggregated open-interest.
+
+    Returns DataFrame with column ``open_interest`` and UTC DatetimeIndex.
+
+    Vendor limit: Binance only retains the last ~30 days of OI history.
+    Requests with ``since`` older than that will raise BadRequest.
+    Callers should be prepared to catch and fall back to a shorter window.
+    """
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    safe = f"{exchange}_{symbol.replace('/', '-').replace(':', '_')}_oi_{timeframe}.parquet"
+    cache = DATA_DIR / safe
+
+    if cache.exists() and not refresh:
+        df = pd.read_parquet(cache)
+        return _slice(df, since, until)
+
+    import ccxt
+    ex_cls = getattr(ccxt, exchange)
+    ex = ex_cls({"enableRateLimit": True})
+
+    tf_ms = ex.parse_timeframe(timeframe) * 1000
+    since_ms = ex.parse8601(f"{since}T00:00:00Z") if since else ex.milliseconds() - tf_ms * 1000
+    until_ms = ex.parse8601(f"{until}T00:00:00Z") if until else ex.milliseconds()
+
+    all_rows: list[dict] = []
+    cursor = since_ms
+    while cursor < until_ms:
+        batch = ex.fetch_open_interest_history(symbol, timeframe=timeframe, since=cursor, limit=limit_per_call)
+        if not batch:
+            break
+        all_rows.extend(batch)
+        last_ts = batch[-1]["timestamp"]
+        next_cursor = last_ts + tf_ms
+        if next_cursor <= cursor:
+            break
+        cursor = next_cursor
+        if len(batch) < limit_per_call:
+            break
+
+    if not all_rows:
+        raise ValueError(f"No open-interest history returned for {symbol} from {since}.")
+
+    df = pd.DataFrame([{"timestamp": r["timestamp"], "open_interest": r["openInterestAmount"]} for r in all_rows])
+    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+    df = df.drop_duplicates(subset="timestamp").sort_values("timestamp").set_index("timestamp")
+    df.to_parquet(cache)
+    return _slice(df, since, until)
