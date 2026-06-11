@@ -19,8 +19,14 @@ dependencies = [
     # Data sources
     "ccxt>=4.2",
     "requests>=2.31",
-    # Reference implementation (used for cross-checking, NOT for replacing your own implementation)
-    "mlfinlab>=1.6.0",
+    "statsmodels>=0.14",
+    # Reference implementation (used for cross-checking, NOT for replacing your own implementation).
+    # mlfinpy is the open-source successor to mlfinlab (which went commercial and was pulled from PyPI).
+    "mlfinpy>=0.1.2",
+    # Interactive widgets
+    "plotly>=5.18",
+    "ipywidgets>=8.1",
+    "anywidget>=0.9",
 ]
 
 [tool.uv]
