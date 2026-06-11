@@ -244,3 +244,46 @@ def load_open_interest(
     df = df.drop_duplicates(subset="timestamp").sort_values("timestamp").set_index("timestamp")
     df.to_parquet(cache)
     return _slice(df, since, until)
+
+
+def load_fear_greed(
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    *,
+    refresh: bool = False,
+) -> pd.DataFrame:
+    """Fetch and cache the daily Fear & Greed Index from alternative.me.
+
+    Source: https://api.alternative.me/fng/?limit=<N>&format=json
+    No API key required.
+
+    Returns DataFrame with columns ``fng_value`` (int 0-100) and
+    ``fng_classification`` (str), UTC DatetimeIndex.
+    """
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    cache = DATA_DIR / "alternativeme_fng_1d.parquet"
+
+    if cache.exists() and not refresh:
+        df = pd.read_parquet(cache)
+        return _slice(df, since, until)
+
+    import requests
+    resp = requests.get("https://api.alternative.me/fng/?limit=0&format=json", timeout=30)
+    resp.raise_for_status()
+    payload = resp.json()
+    rows = payload.get("data", [])
+    if not rows:
+        raise ValueError("alternative.me returned no fear-greed data.")
+
+    df = pd.DataFrame([
+        {
+            "timestamp": int(r["timestamp"]),
+            "fng_value": int(r["value"]),
+            "fng_classification": r.get("value_classification", ""),
+        }
+        for r in rows
+    ])
+    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", utc=True)
+    df = df.sort_values("timestamp").set_index("timestamp")
+    df.to_parquet(cache)
+    return _slice(df, since, until)
