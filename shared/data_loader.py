@@ -132,3 +132,56 @@ def _slice(df: pd.DataFrame, since: Optional[str], until: Optional[str]) -> pd.D
     if until is not None:
         out = out.loc[out.index < pd.Timestamp(until, tz="UTC")]
     return out
+
+
+def load_funding_rate(
+    symbol: str = "BTC/USDT:USDT",
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    exchange: str = "binance",
+    *,
+    refresh: bool = False,
+    limit_per_call: int = 1000,
+) -> pd.DataFrame:
+    """Fetch and cache historical perpetual funding rates.
+
+    Returns DataFrame with column ``funding_rate`` and UTC DatetimeIndex.
+    """
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    safe = f"{exchange}_{symbol.replace('/', '-').replace(':', '_')}_funding.parquet"
+    cache = DATA_DIR / safe
+
+    if cache.exists() and not refresh:
+        df = pd.read_parquet(cache)
+        return _slice(df, since, until)
+
+    import ccxt
+    ex_cls = getattr(ccxt, exchange)
+    ex = ex_cls({"enableRateLimit": True})
+
+    since_ms = ex.parse8601(f"{since}T00:00:00Z") if since else None
+    until_ms = ex.parse8601(f"{until}T00:00:00Z") if until else ex.milliseconds()
+
+    all_rows: list[dict] = []
+    cursor = since_ms if since_ms is not None else (ex.milliseconds() - 365 * 24 * 3600 * 1000)
+    while cursor < until_ms:
+        batch = ex.fetch_funding_rate_history(symbol, since=cursor, limit=limit_per_call)
+        if not batch:
+            break
+        all_rows.extend(batch)
+        last_ts = batch[-1]["timestamp"]
+        next_cursor = last_ts + 1
+        if next_cursor <= cursor:
+            break
+        cursor = next_cursor
+        if len(batch) < limit_per_call:
+            break
+
+    if not all_rows:
+        raise ValueError(f"No funding-rate history returned for {symbol} from {since}.")
+
+    df = pd.DataFrame([{"timestamp": r["timestamp"], "funding_rate": r["fundingRate"]} for r in all_rows])
+    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+    df = df.drop_duplicates(subset="timestamp").sort_values("timestamp").set_index("timestamp")
+    df.to_parquet(cache)
+    return _slice(df, since, until)
