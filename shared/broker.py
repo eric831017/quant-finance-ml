@@ -18,7 +18,6 @@ the other.
 from __future__ import annotations
 
 import os
-import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
@@ -83,7 +82,9 @@ class PaperBroker:
     _now: pd.Timestamp = field(init=False, default=pd.Timestamp("1970-01-01", tz="UTC"))
     _cash: float = field(init=False, default=0.0)
     _position: Position = field(init=False, default_factory=Position)
+    _position_open_ts: Optional[pd.Timestamp] = field(init=False, default=None)
     _open_orders: dict = field(init=False, default_factory=dict)
+    _orders_by_id: dict = field(init=False, default_factory=dict)
     _fills: list = field(init=False, default_factory=list)
     _funding_settled: set = field(init=False, default_factory=set)
     funding_pnl_series: dict = field(init=False, default_factory=dict)
@@ -128,12 +129,10 @@ class PaperBroker:
             del self._open_orders[order_id]
 
     def fetch_order(self, order_id: str) -> Order:
-        if order_id in self._open_orders:
-            return self._open_orders[order_id]
-        for f in self._fills:
-            if hasattr(f, "_order_id") and f._order_id == order_id:
-                return self._reconstruct_filled(order_id)
-        raise KeyError(order_id)
+        try:
+            return self._orders_by_id[order_id]
+        except KeyError:
+            raise KeyError(order_id)
 
     def fetch_position(self) -> Position:
         return Position(qty=self._position.qty, avg_price=self._position.avg_price)
@@ -167,6 +166,7 @@ class PaperBroker:
 
         order = Order(id=str(uuid.uuid4()), side=side, qty=qty, order_type=order_type,
                       price=price, status="new")
+        self._orders_by_id[order.id] = order
         if order_type == "market":
             self._fill_at_next_open(order)
         else:
@@ -211,22 +211,33 @@ class PaperBroker:
     def _apply_fill(self, order: Order, qty: float, price: float, ts: pd.Timestamp) -> None:
         signed_qty = qty if order.side == "buy" else -qty
         fee = abs(qty) * price * self.fee_bps / 10_000.0
-        # cash change
-        self._cash -= signed_qty * price          # buy spends cash; sell receives
+        # futures-style: only fees debit cash on entry; realized PnL credited on close
         self._cash -= fee
         # position update (weighted avg if same direction; reduces/reverses otherwise)
         old_qty = self._position.qty
         new_qty = old_qty + signed_qty
         if old_qty == 0 or (old_qty * signed_qty) > 0:
+            # Opening or adding to position — no realized PnL
             total_cost = old_qty * self._position.avg_price + signed_qty * price
             self._position.qty = new_qty
             self._position.avg_price = total_cost / new_qty if new_qty != 0 else 0.0
         else:
+            # Reducing or reversing position — credit realized PnL for closed portion
+            closed_qty = min(abs(old_qty), abs(signed_qty))
+            old_sign = 1.0 if old_qty > 0 else -1.0
+            realized_pnl = old_sign * closed_qty * (price - self._position.avg_price)
+            self._cash += realized_pnl
             self._position.qty = new_qty
             if new_qty == 0:
                 self._position.avg_price = 0.0
             elif (new_qty * old_qty) < 0:
+                # Position reversed; new avg_price is the fill price
                 self._position.avg_price = price
+        # Track when position transitions open/closed for funding scope
+        if old_qty == 0 and new_qty != 0:
+            self._position_open_ts = ts
+        elif new_qty == 0:
+            self._position_open_ts = None
         order.filled_qty += qty
         order.filled_avg_price = price
         f = Fill(timestamp=ts, side=order.side, qty=qty, price=price, fee=fee)
@@ -256,8 +267,10 @@ class PaperBroker:
             ts = self._funding_idx[i]
             if ts in self._funding_settled:
                 continue
-            if ts > t:
-                break
+            # Skip funding events that pre-date this position's open
+            if self._position_open_ts is not None and ts < self._position_open_ts:
+                self._funding_settled.add(ts)
+                continue
             rate = float(self._funding_vals[i])
             mark = float(self.ohlcv.loc[self.ohlcv.index.asof(ts), "close"])
             # convention: long pays when rate > 0
@@ -320,7 +333,7 @@ class BinanceTestnetBroker:
         })
         self.ex.set_sandbox_mode(True)
         public_url = self.ex.urls.get("api", {}).get("public", "")
-        if "testnet" not in str(public_url):
+        if "testnet." not in str(public_url):
             raise RuntimeError(
                 f"Sandbox failed — ccxt URL = {public_url}. REFUSING TO TRADE."
             )
