@@ -10,6 +10,12 @@ The lag knobs (in minutes) live on a `lag_cfg` dict passed in by the caller so
 that the same module can serve both training (build full panel once) and live
 decisions (build vector at t). 06's `shift(1)` is replaced by asof-merge with
 explicit minute precision — see spec section 'Section 2 / live_features.py'.
+
+Optional ``feature_config`` keys
+---------------------------------
+``ffd_thresh`` : float, default 1e-5
+    Weight truncation threshold for fractional differentiation (_ffd_weights).
+    Smaller values keep more history but increase compute cost.
 """
 from __future__ import annotations
 
@@ -115,20 +121,33 @@ def _ffd_series(series: pd.Series, d: float, thresh: float) -> pd.Series:
     return out
 
 
-def _cusum_events(close: pd.Series, h: float) -> pd.Series:
-    """Symmetric CUSUM filter. Returns 0/+1/-1 series same length as close."""
+def _cusum_events(close: pd.Series, h) -> pd.Series:
+    """Symmetric CUSUM filter. Returns 0/+1/-1 series same length as close.
+
+    Parameters
+    ----------
+    h : float or array-like
+        Threshold. If array-like, ``h[i]`` is used for bar i. NaN values in
+        the array are treated as "no event possible at this bar" (threshold
+        effectively infinite).
+    """
     diff = close.diff().fillna(0.0)
     out = np.zeros(len(close), dtype=int)
     s_pos = 0.0
     s_neg = 0.0
     arr = diff.values
+    scalar_h = np.isscalar(h)
+    h_arr = None if scalar_h else np.asarray(h, dtype=float)
     for i in range(len(arr)):
+        h_i = float(h) if scalar_h else h_arr[i]
         s_pos = max(0.0, s_pos + arr[i])
         s_neg = min(0.0, s_neg + arr[i])
-        if s_pos > h:
+        if np.isnan(h_i):
+            continue
+        if s_pos > h_i:
             out[i] = 1
             s_pos = 0.0
-        elif s_neg < -h:
+        elif s_neg < -h_i:
             out[i] = -1
             s_neg = 0.0
     return pd.Series(out, index=close.index)
@@ -169,19 +188,20 @@ def build_full_feature_panel(
     fd_close_lag1 = fd_close.shift(1)
     fd_close_zscore = (fd_close - fd_close.rolling(24).mean()) / fd_close.rolling(24).std()
 
-    # CUSUM
+    # CUSUM — per-bar threshold (point-in-time, no full-series median lookahead)
     h = cusum_h_mult * ret_1.ewm(span=vol_window).std()
-    cusum_events_series = pd.Series(np.nan, index=close.index)
-    h_scalar = float(h.median())
-    cusum_events_series = _cusum_events(close, h=h_scalar)
+    cusum_events_series = _cusum_events(close, h=h.values)
     bars_since_cusum = (cusum_events_series != 0).cumsum()
     bars_since_cusum = bars_since_cusum.groupby(bars_since_cusum).cumcount().astype(float)
 
     # Alt-data — funding
     funding = align_funding_to_1h(funding_8h, ohlcv.index, int(lag_cfg["funding_lag_min"]))
     funding_ema = funding.ewm(span=funding_ema_bars).mean()
+    funding_filled = funding.fillna(0)
     funding_sign_streak = (
-        np.sign(funding).groupby((np.sign(funding) != np.sign(funding).shift()).cumsum()).cumcount() + 1
+        np.sign(funding_filled).groupby(
+            (np.sign(funding_filled) != np.sign(funding_filled).shift()).cumsum()
+        ).cumcount() + 1
     ).astype(float)
 
     # Alt-data — fng
