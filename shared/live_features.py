@@ -243,11 +243,17 @@ def build_live_feature_vector(
 ) -> pd.Series:
     """Return the feature vector at single timestamp t.
 
-    Caller is responsible for slicing inputs to .loc[:t] before passing in;
-    this function does NOT defensively re-slice. That keeps the lookahead
-    contract explicit: the caller must demonstrate it only handed in past data.
+    Defensively re-slices all inputs to .loc[:t] before building the panel,
+    so callers can pass full panels safely — no obligation to pre-slice. Every
+    op in build_full_feature_panel is already causal (asof-backward, ewm,
+    rolling, cumsum, pct_change), so this is belt-and-suspenders: it makes the
+    no-future-leak property a hard postcondition, and it's what the Cell 11
+    future-poison test exercises.
     """
     if t not in ohlcv.index:
         raise ValueError(f"t={t} not in ohlcv.index")
-    panel = build_full_feature_panel(ohlcv, funding_8h, fng_1d, feature_config, lag_cfg)
+    ohlcv_p = ohlcv.loc[:t]
+    funding_p = funding_8h.loc[:t]
+    fng_p = fng_1d.loc[:t]
+    panel = build_full_feature_panel(ohlcv_p, funding_p, fng_p, feature_config, lag_cfg)
     return panel.loc[t]
